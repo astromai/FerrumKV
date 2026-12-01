@@ -56,6 +56,27 @@ async fn comando_normal_crlf() {
 }
 
 #[tokio::test]
+async fn rechaza_retorno_de_carro_que_no_es_parte_de_crlf() {
+    let (mut conn, client) = pair().await;
+    let _c = send(client, b"QUIT\r\r\n".to_vec()).await.unwrap();
+    assert_eq!(
+        read_owned(&mut conn).await.unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+}
+
+#[tokio::test]
+async fn rechaza_retorno_de_carro_sin_salto_de_linea() {
+    let (mut conn, mut client) = pair().await;
+    client.write_all(b"PING\r").await.unwrap();
+    drop(client);
+    assert_eq!(
+        read_owned(&mut conn).await.unwrap_err().kind(),
+        ErrorKind::InvalidData
+    );
+}
+
+#[tokio::test]
 async fn varias_lineas_en_un_solo_envio() {
     let (mut conn, client) = pair().await;
     let _c = send(client, b"PING\r\nDBSIZE\nQUIT\r\n".to_vec())

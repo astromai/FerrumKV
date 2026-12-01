@@ -11,7 +11,11 @@ async fn start_server() -> std::net::SocketAddr {
 }
 
 async fn send(stream: &mut BufReader<TcpStream>, cmd: &str) -> String {
-    stream.get_mut().write_all(format!("{cmd}\n").as_bytes()).await.unwrap();
+    stream
+        .get_mut()
+        .write_all(format!("{cmd}\n").as_bytes())
+        .await
+        .unwrap();
     let mut line = String::new();
     stream.read_line(&mut line).await.unwrap();
     line.trim_end().to_string()

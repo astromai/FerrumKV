@@ -55,7 +55,10 @@ async fn incr_handles_missing_numeric_invalid_and_overflow_values() {
         "-ERR value is not an integer or out of range"
     );
     assert_eq!(send(&mut client, "GET counter").await, "+texto");
-    assert_eq!(send(&mut client, "SET counter 9223372036854775807").await, "+OK");
+    assert_eq!(
+        send(&mut client, "SET counter 9223372036854775807").await,
+        "+OK"
+    );
     assert_eq!(
         send(&mut client, "INCR counter").await,
         "-ERR value is not an integer or out of range"
