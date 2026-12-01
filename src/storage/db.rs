@@ -1,64 +1,205 @@
 use std::collections::HashMap;
+use std::error::Error;
+use std::fmt;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// Base de datos compartida entre todas las conexiones.
-///
-/// `Arc`  -> permite que muchas tareas tengan un "puntero" al mismo estado.
-/// `Mutex` -> garantiza que solo una tarea a la vez modifique el HashMap.
-///
-/// Se usa `std::sync::Mutex` (no el de Tokio) porque el candado se toma por
-/// un instante y NUNCA se mantiene a través de un `.await`. Es lo que recomienda
-/// la propia documentación de Tokio para este caso: es más rápido.
-#[derive(Clone, Default)]
+use super::wal::{Op, Wal, WalError};
+
+/// Error returned by a database operation.
+#[derive(Debug)]
+pub enum DbError {
+    Wal(WalError),
+    InvalidInteger,
+    InvalidWalHistory(String),
+    PersistenceUnavailable,
+}
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DbError::Wal(error) => write!(f, "{error}"),
+            DbError::InvalidInteger => write!(f, "value is not an integer or out of range"),
+            DbError::InvalidWalHistory(message) => write!(f, "invalid WAL history: {message}"),
+            DbError::PersistenceUnavailable => {
+                write!(
+                    f,
+                    "persistence unavailable; restart the server before writing again"
+                )
+            }
+        }
+    }
+}
+
+impl Error for DbError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            DbError::Wal(error) => Some(error),
+            DbError::InvalidInteger
+            | DbError::InvalidWalHistory(_)
+            | DbError::PersistenceUnavailable => None,
+        }
+    }
+}
+
+impl From<WalError> for DbError {
+    fn from(error: WalError) -> Self {
+        Self::Wal(error)
+    }
+}
+
+struct State {
+    values: HashMap<String, String>,
+    wal: Option<Wal>,
+    persistence_failed: bool,
+}
+
+/// Shared database state. All mutations and WAL appends use the same mutex,
+/// which keeps their order consistent across concurrent clients.
+#[derive(Clone)]
 pub struct Db {
-    inner: Arc<Mutex<HashMap<String, String>>>,
+    inner: Arc<Mutex<State>>,
+}
+
+impl Default for Db {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Db {
+    /// Creates an in-memory database, primarily useful for isolated tests.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            inner: Arc::new(Mutex::new(State {
+                values: HashMap::new(),
+                wal: None,
+                persistence_failed: false,
+            })),
+        }
     }
 
-    /// Cantidad de claves almacenadas (útil para tests y depuración).
-    pub fn len(&self) -> usize {
-        self.inner.lock().unwrap().len()
+    /// Opens a persistent database and replays its WAL before returning.
+    /// The boolean indicates whether an incomplete final record was discarded.
+    pub fn open(path: impl AsRef<Path>) -> Result<(Self, bool), DbError> {
+        let (wal, discarded_tail) = Wal::open_recovering(path)?;
+        let operations = wal.read_all()?;
+        let mut values = HashMap::new();
+
+        for operation in operations {
+            replay(&mut values, operation)?;
+        }
+
+        Ok((
+            Self {
+                inner: Arc::new(Mutex::new(State {
+                    values,
+                    wal: Some(wal),
+                    persistence_failed: false,
+                })),
+            },
+            discarded_tail,
+        ))
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    /// Number of stored keys.
+    pub fn len(&self) -> Result<usize, DbError> {
+        let state = self.inner.lock().unwrap();
+        ensure_available(&state)?;
+        Ok(state.values.len())
     }
 
-    /// Guarda o reemplaza el valor de una clave.
-    pub fn set(&self, key: &str, value: &str) {
-        self.inner
-            .lock()
-            .unwrap()
-            .insert(key.to_string(), value.to_string());
+    pub fn is_empty(&self) -> Result<bool, DbError> {
+        Ok(self.len()? == 0)
     }
 
-    /// Devuelve una copia del valor para liberar el candado antes de responder.
-    pub fn get(&self, key: &str) -> Option<String> {
-        self.inner.lock().unwrap().get(key).cloned()
+    pub fn set(&self, key: &str, value: &str) -> Result<(), DbError> {
+        let mut state = self.inner.lock().unwrap();
+        let operation = Op::Set {
+            key: key.to_string(),
+            value: value.to_string(),
+        };
+        append(&mut state, &operation)?;
+        state.values.insert(key.to_string(), value.to_string());
+        Ok(())
     }
 
-    /// Elimina la clave e indica si estaba almacenada.
-    pub fn del(&self, key: &str) -> bool {
-        self.inner.lock().unwrap().remove(key).is_some()
+    /// Returns a copy so the database lock is released before network output.
+    pub fn get(&self, key: &str) -> Result<Option<String>, DbError> {
+        let state = self.inner.lock().unwrap();
+        ensure_available(&state)?;
+        Ok(state.values.get(key).cloned())
     }
 
-    /// Incrementa bajo un único candado sin modificar valores inválidos.
-    pub fn incr(&self, key: &str) -> Result<i64, &'static str> {
-        let mut entries = self.inner.lock().unwrap();
-        let value = match entries.get(key) {
+    pub fn del(&self, key: &str) -> Result<bool, DbError> {
+        let mut state = self.inner.lock().unwrap();
+        let operation = Op::Del {
+            key: key.to_string(),
+        };
+        append(&mut state, &operation)?;
+        Ok(state.values.remove(key).is_some())
+    }
+
+    /// Increments under the shared lock; persistence is completed before memory changes.
+    pub fn incr(&self, key: &str) -> Result<i64, DbError> {
+        let mut state = self.inner.lock().unwrap();
+        let value = match state.values.get(key) {
             Some(value) => value
                 .parse::<i64>()
                 .ok()
                 .and_then(|number| number.checked_add(1)),
             None => Some(1),
         }
-        .ok_or("value is not an integer or out of range")?;
+        .ok_or(DbError::InvalidInteger)?;
 
-        entries.insert(key.to_string(), value.to_string());
+        let operation = Op::Incr {
+            key: key.to_string(),
+        };
+        append(&mut state, &operation)?;
+        state.values.insert(key.to_string(), value.to_string());
         Ok(value)
     }
+}
+
+fn ensure_available(state: &State) -> Result<(), DbError> {
+    if state.persistence_failed {
+        Err(DbError::PersistenceUnavailable)
+    } else {
+        Ok(())
+    }
+}
+
+fn append(state: &mut State, operation: &Op) -> Result<(), DbError> {
+    ensure_available(state)?;
+    let result = state.wal.as_mut().map(|wal| wal.append(operation));
+    if let Some(Err(error)) = result {
+        if matches!(&error, WalError::Io(_)) {
+            state.persistence_failed = true;
+        }
+        return Err(DbError::Wal(error));
+    }
+    Ok(())
+}
+
+fn replay(values: &mut HashMap<String, String>, operation: Op) -> Result<(), DbError> {
+    match operation {
+        Op::Set { key, value } => {
+            values.insert(key, value);
+        }
+        Op::Del { key } => {
+            values.remove(&key);
+        }
+        Op::Incr { key } => {
+            let value = match values.get(&key) {
+                Some(value) => value
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|number| number.checked_add(1)),
+                None => Some(1),
+            }
+            .ok_or_else(|| DbError::InvalidWalHistory(format!("INCR {key} cannot be applied")))?;
+            values.insert(key, value.to_string());
+        }
+    }
+    Ok(())
 }

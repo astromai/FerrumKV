@@ -4,17 +4,20 @@ use std::fmt;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Ping(Option<String>),
-    DBSIZE,
-    QUIT,
+    DbSize,
+    Quit,
     /// Almacena una clave asociada a un valor
     /// Todo el texto después de la key se toma como el valor, aceptando en este los espacios en blanco
-    SET { key: String, val: String },
+    Set {
+        key: String,
+        value: String,
+    },
     /// Obtiene el valor de una key
-    GET(String),
+    Get(String),
     /// Elimina una key con su valor
-    DEL(String),
+    Del(String),
     /// Incrementa de forma atómica el valor numérico de una key
-    INCR(String),
+    Incr(String),
 }
 
 /// Errores tipados según la especificación del protocolo
@@ -32,9 +35,16 @@ pub enum ParseError {
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ParseError::EmptyCommand => write!(f, "[ERROR] empty command"),
-            ParseError::UnknownCommand(id) => write!(f, "[ERROR] unknown command '{id}'"),
-            ParseError::WrongNumberOfArguments { command, expected, got } => write!(f, "[ERROR] wrong number of arguments for '{command}' command (expected {expected}, got {got})"),
+            ParseError::EmptyCommand => write!(f, "empty command"),
+            ParseError::UnknownCommand(id) => write!(f, "unknown command '{id}'"),
+            ParseError::WrongNumberOfArguments {
+                command,
+                expected,
+                got,
+            } => write!(
+                f,
+                "wrong number of arguments for '{command}' (expected {expected}, got {got})"
+            ),
         }
     }
 }
@@ -72,7 +82,7 @@ impl Command {
                         got: extra.split_whitespace().count(),
                     })
                 }
-                _ => Ok(Command::DBSIZE),
+                _ => Ok(Command::DbSize),
             },
             "QUIT" => match args {
                 Some(extra) if extra.split_whitespace().count() > 0 => {
@@ -82,7 +92,7 @@ impl Command {
                         got: extra.split_whitespace().count(),
                     })
                 }
-                _ => Ok(Command::QUIT),
+                _ => Ok(Command::Quit),
             },
             "SET" => match args {
                 None => Err(ParseError::WrongNumberOfArguments {
@@ -90,7 +100,7 @@ impl Command {
                     expected: 2,
                     got: 0,
                 }),
-                Some(text) if text.is_empty() => Err(ParseError::WrongNumberOfArguments {
+                Some("") => Err(ParseError::WrongNumberOfArguments {
                     command: upper_id.clone(),
                     expected: 2,
                     got: 0,
@@ -105,9 +115,9 @@ impl Command {
                                 got: 1,
                             })
                         } else {
-                            Ok(Command::SET {
+                            Ok(Command::Set {
                                 key: key.to_string(),
-                                val: valuee.to_string(),
+                                value: valuee.to_string(),
                             })
                         }
                     }
@@ -120,15 +130,15 @@ impl Command {
             },
             "GET" => {
                 let key = parse_single(&upper_id, args)?;
-                Ok(Command::GET(key))
+                Ok(Command::Get(key))
             }
             "DEL" => {
                 let key = parse_single(&upper_id, args)?;
-                Ok(Command::DEL(key))
+                Ok(Command::Del(key))
             }
             "INCR" => {
                 let key = parse_single(&upper_id, args)?;
-                Ok(Command::INCR(key))
+                Ok(Command::Incr(key))
             }
             _ => Err(ParseError::UnknownCommand(upper_id.to_string())),
         }

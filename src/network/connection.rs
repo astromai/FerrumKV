@@ -33,9 +33,7 @@ impl Connection {
 
     pub async fn read_line(&mut self) -> std::io::Result<Option<&str>> {
         self.buf.clear();
-
-        // Se permite 1 byte extra para el `\r` de un terminador `\r\n`.
-        let raw_limit = Self::MAX_LINE_LENGTH + 1;
+        let mut terminated = false;
 
         loop {
             let available = self.reader.fill_buf().await?;
@@ -50,16 +48,20 @@ impl Connection {
 
             match available.iter().position(|&b| b == b'\n') {
                 Some(pos) => {
-                    if self.buf.len() + pos > raw_limit {
+                    if self.buf.len() + pos > Self::MAX_LINE_LENGTH + 1 {
                         return Err(line_too_long());
                     }
                     self.buf.extend_from_slice(&available[..pos]);
                     self.reader.consume(pos + 1); // incluye el '\n'
+                    terminated = true;
                     break;
                 }
                 None => {
                     let len = available.len();
-                    if self.buf.len() + len > raw_limit {
+                    let new_len = self.buf.len() + len;
+                    let may_be_crlf =
+                        new_len == Self::MAX_LINE_LENGTH + 1 && available.last() == Some(&b'\r');
+                    if new_len > Self::MAX_LINE_LENGTH && !may_be_crlf {
                         // Ya no puede ser una línea válida, no sigue acumulando bytes.
                         return Err(line_too_long());
                     }
@@ -69,14 +71,19 @@ impl Connection {
             }
         }
 
-        // Quita los `\r` finales.
-        while self.buf.last() == Some(&b'\r') {
+        // Solo CRLF es un terminador válido: se quita un único `\r` antes de `\n`.
+        if terminated && self.buf.last() == Some(&b'\r') {
             self.buf.pop();
         }
 
-        // El `\r` extra permitido arriba no puede usarse como contenido.
         if self.buf.len() > Self::MAX_LINE_LENGTH {
             return Err(line_too_long());
+        }
+        if self.buf.contains(&b'\r') {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "carriage return is only valid before line feed",
+            ));
         }
 
         self.line.clear();
