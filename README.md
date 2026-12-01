@@ -1,144 +1,91 @@
 # FerrumKV
 
-Servidor Key-Value inspirado en Redis, desarrollado en Rust como proyecto del curso de Programación Avanzada.
+FerrumKV es un servidor Key-Value de propósito educativo, escrito en Rust. Acepta varios clientes TCP, ejecuta comandos de texto línea por línea y conserva las modificaciones en un Write-Ahead Log (WAL) local.
 
-El servidor atiende múltiples clientes simultáneos por TCP y mantiene los datos en memoria, compartidos de forma segura entre conexiones.
+## Arquitectura
 
-## Integrantes
+```mermaid
+flowchart TD
+    Main["main: argumentos, WAL y listener"] --> Server["server: aceptación y tareas por conexión"]
+    Server --> Connection["network::Connection: lectura y escritura TCP"]
+    Server --> Protocol["protocol::Command: análisis del comando"]
+    Server --> Db["storage::Db: estado compartido"]
+    Db --> Wal["storage::Wal: persistencia y recuperación"]
+```
 
-- Tomás Ubilla
-- Rodrigo Díaz
-- Felipe Cárdenas
-- Daniela Espinoza
+`main` recupera el estado desde el WAL antes de aceptar clientes. `server` crea una tarea asíncrona por conexión; cada tarea procesa los comandos de ese cliente en orden y usa el parser común antes de acceder a la base.
 
-## Estado del proyecto
+## Requisitos y ejecución
 
-
-## Requisitos
-
-- Rust 1.70 o superior (se recomienda la versión estable más reciente)
+- Rust 1.74 o superior
 - Cargo
 
-## Uso
-
-Compilar y ejecutar el servidor (por defecto en `127.0.0.1:6379`, el mismo puerto que Redis):
+Iniciar en el puerto predeterminado (`6379`) y usar `ferrumkv.wal` en el directorio actual:
 
 ```bash
 cargo run
 ```
 
-Usar otro puerto:
+Indicar un puerto y una ruta WAL opcional:
 
 ```bash
-cargo run -- 7000
+cargo run -- 7000 ./data/ferrumkv.wal
 ```
 
-Conectarse como cliente desde otra terminal (se pueden abrir varias a la vez):
+La carpeta indicada para el WAL debe existir. Al reiniciar, el servidor vuelve a aplicar los registros del archivo. Presiona `Ctrl+C` para detenerlo.
+
+Conectarse desde otra terminal:
 
 ```bash
 nc 127.0.0.1 6379
 ```
 
-Ejemplo de sesión:
+## Comandos
 
-```
-PING
-+PONG
-PING hola
-hola
-DBSIZE
-:0
-QUIT
-+OK
-```
+El protocolo es texto plano, con un comando por línea y terminadores LF o CRLF. Si el cliente cierra su lado de escritura, también se procesa la última línea aunque no tenga terminador. Las respuestas usan prefijos simples inspirados en Redis; FerrumKV no implementa RESP ni es compatible con el protocolo completo de Redis.
 
-Para detener el servidor, presionar `Ctrl+C`.
-
-## Comandos disponibles
-
-El protocolo actual es texto plano: un comando por línea. Las respuestas imitan el formato de Redis (`+` para respuestas simples, `:` para enteros y `-ERR` para errores).
-
-| Comando        | Descripción                                   | Respuesta              |
-|----------------|-----------------------------------------------|------------------------|
-| `PING`         | Verifica la conexión                          | `+PONG`                |
-| `PING mensaje` | Devuelve el mensaje recibido                  | `mensaje`              |
-| `DBSIZE`       | Cantidad de claves almacenadas                | `:N`                   |
-| `QUIT`         | Cierra la conexión                            | `+OK`                  |
-
-## Estructura del proyecto
-
-```
-rusty_kv/
-├── Cargo.toml
-├── README.md
-├── src/
-│   ├── main.rs           # Punto de entrada: lee argumentos y arranca el servidor
-│   ├── lib.rs            # Declaración de módulos y constantes globales
-│   ├── server.rs         # Acepta conexiones y lanza una tarea por cliente
-│   ├── network/
-│   │   ├── mod.rs
-│   │   └── connection.rs # Lectura y escritura de líneas sobre el socket
-│   └── storage/
-│       ├── mod.rs
-│       └── db.rs         # Base de datos en memoria compartida entre tareas
-└── tests/
-    └── concurrency.rs    # Pruebas de integración con clientes reales
-```
-
-La lógica vive en la librería (`lib.rs` y sus módulos), y `main.rs` solo arranca el servidor. Esto permite que las pruebas de `tests/` levanten el servidor directamente.
-
-Las dependencias entre módulos van en una sola dirección: `server` usa `network` y `storage`, y `storage` no depende de ningún otro módulo.
-
-## Decisiones de diseño
-
-### Concurrencia
-
-El servidor usa **Tokio**, un runtime asíncrono para Rust. Esto es porque las operaciones sobre el `HashMap` toman nanosegundos, y el resto del tiempo el servidor espera datos de los clientes. Cuando hay muchos clientes a la vez que la mayor parte del tiempo esperan datos de red, un runtime asíncrono es la mejor arquitectura porque una tarea suspendida no consume CPU. Redis sigue el mismo principio: usa un event loop (epoll), el modelo que Tokio implementa internamente.
-
-#### Alternativas evaluadas
-
-| Alternativa | Ventajas | Desventajas para este proyecto |
+| Comando | Descripción | Respuesta habitual |
 |---|---|---|
-| Threads de `std` (uno por cliente) | Sin dependencias, simple de leer y depurar | Cada thread reserva un stack de varios MB y los cambios de contexto pasan por el kernel; escala mal con miles de clientes |
-| Thread pool | Acota la cantidad de threads | Un cliente lento ocupa un thread completo mientras espera; se termina reinventando parte de un runtime asíncrono |
-| smol | Liviano, compila rápido, pocas dependencias | Ecosistema y documentación mucho menores, menos herramientas incluidas |
+| `PING` | Comprueba la conexión | `+PONG` |
+| `PING mensaje` | Devuelve el mensaje | `mensaje` |
+| `DBSIZE` | Cuenta las claves | `:N` |
+| `SET clave valor` | Crea o reemplaza una clave | `+OK` |
+| `GET clave` | Lee una clave | `+valor` o `$-1` si no existe |
+| `DEL clave` | Elimina una clave | `:1` si existía; `:0` si no |
+| `INCR clave` | Incrementa un entero con signo de 64 bits; una clave nueva parte en 1 | `:nuevo_valor` |
+| `QUIT` | Cierra la conexión | `+OK` |
 
-#### Motivos de la elección
+Los argumentos inválidos, comandos desconocidos, errores de almacenamiento y valores no incrementables responden con `-ERR ...`. `SET` conserva los espacios internos del valor; las claves no pueden contener espacios. El tamaño máximo de una línea es 16 KiB.
 
-- **Su runtime multi-hilo reparte el trabajo automáticamente.** Las tareas de los clientes se distribuyen entre todos los núcleos, y un thread sin trabajo toma tareas de otro (*work-stealing*). El servidor aprovecha la CPU completa sin cambiar el código.
-- **Escalabilidad.** Una tarea de Tokio pesa unos pocos KB, por lo que miles de conexiones caben en un puñado de threads.
-- **Documentación directamente aplicable.** El tutorial oficial de Tokio construye un "mini-redis", por lo que hay una referencia para contrastar decisiones de diseño de este proyecto.
-
-#### Costos asumidos
-
-- Agrega bastantes dependencias y aumenta el tiempo de compilación.
-- Obliga a escribir código `async`, que tiene sus propias reglas (por ejemplo, no mantener un `std::sync::Mutex` tomado a través de un `.await`).
-- Con pocos clientes, la ganancia frente a threads es pequeña.
-
-### Estado compartido: `Arc<Mutex<HashMap>>`
-
-- `Arc` permite que todas las tareas compartan el mismo mapa. Clonar `Db` solo incrementa un contador de referencias.
-- `Mutex` garantiza que una sola tarea modifique el mapa a la vez.
-- Se usa `std::sync::Mutex` y no `tokio::sync::Mutex`, porque el candado se mantiene por un instante y **nunca a través de un `.await`**. En ese caso el Mutex estándar es más rápido, tal como recomienda la documentación de Tokio.
-
-### Límite de conexiones
-
-Un `Semaphore` limita los clientes simultáneos a `MAX_CONNECTIONS` (1000), de forma similar a la opción `maxclients` de Redis. Así se evita agotar memoria o descriptores de archivo.
-
-### Apagado ordenado
-
-El servidor recibe un future de apagado (`Ctrl+C` en producción).
-
-## Pruebas
+## Validación y experimentos
 
 ```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
+cargo run --release --example scalability
+cargo run --release --example scalability -- experiments/results/mutex-scalability.csv
+cargo run --release --example server_scalability
+py -3 experiments/plot_results.py
 ```
 
-Pruebas incluidas en `tests/concurrency.rs`:
+`scalability` compara incrementos sobre una clave compartida y sobre claves independientes para observar el efecto del mutex global. `server_scalability` mide el servidor completo con clientes TCP concurrentes: lecturas `GET` y escrituras `INCR` que esperan la sincronización del WAL. Ambos experimentos guardan CSV en `experiments/results/`; el script de Python genera la gráfica del benchmark del mutex y, cuando existe el CSV TCP, también la de throughput y latencia.
 
-- `ping_responde_pong`: verifica las respuestas de `PING` y el error ante comandos desconocidos.
-- `muchos_clientes_simultaneos`: conecta 200 clientes en paralelo, cada uno envía 50 comandos y comprueba que cada cliente reciba exactamente sus propias respuestas.
+El CSV y la gráfica de referencia del mutex ya están incluidos. Ejecuta el experimento TCP en el equipo donde corra el servidor; este runner puede denegar conexiones de loopback. 
 
-## Próximos pasos
+## Estructura
 
+```text
+src/
+  main.rs                # Configuración, recuperación e inicio
+  server.rs              # Servidor TCP y tareas de clientes
+  network/connection.rs  # Lectura limitada y escritura de líneas
+  protocol/command.rs    # Parser tipado del protocolo
+  storage/db.rs          # Estado compartido y operaciones
+  storage/wal.rs         # Registro durable y lectura del WAL
+tests/                   # Pruebas de integración
+experiments/             # Experimentos y resultados reproducibles
+  scalability.rs         # Contención del mutex
+  server_scalability.rs  # Throughput y latencia TCP/WAL
+  results/               # CSV y gráficas
+```
