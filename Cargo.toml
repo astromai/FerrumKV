@@ -2,7 +2,16 @@
 name = "ferrum_kv"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.74"
 
 [dependencies]
 # "full" activa: runtime multi-hilo, red (TCP), I/O, sync, señales y macros.
 tokio = { version = "1", features = ["full"] }
+
+[[example]]
+name = "scalability"
+path = "experiments/scalability.rs"
+
+[[example]]
+name = "server_scalability"
+path = "experiments/server_scalability.rs"
