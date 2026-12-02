@@ -111,6 +111,41 @@ async fn handle_client(
         };
 
         let response = match command {
+            Command::Help => concat!(
+                "+FerrumKV - Comandos disponibles\r\n",
+                "  PING [mensaje]       Comprueba la conexión o responde el mensaje\r\n",
+                "  DBSIZE               Cuenta las claves almacenadas\r\n",
+                "  KEYS                 Lista las claves almacenadas\r\n",
+                "  SET <clave> <valor>  Guarda un valor; puede contener espacios\r\n",
+                "  GET <clave>          Consulta el valor de una clave\r\n",
+                "  DEL <clave>          Elimina una clave\r\n",
+                "  INCR <clave>         Incrementa un entero\r\n",
+                "  QUIT                 Cierra esta conexión\r\n",
+                "  HELP                 Muestra esta ayuda\r\n",
+                "+END"
+            )
+            .to_string(),
+            Command::Keys => {
+                let db = db.clone();
+                match run_blocking(move || db.keys()).await? {
+                    Ok(keys) => {
+                        let mut output =
+                            format!("+FerrumKV - Claves disponibles ({})\r\n", keys.len());
+                        if keys.is_empty() {
+                            output.push_str("  (sin claves)\r\n");
+                        } else {
+                            for key in keys {
+                                output.push_str("  ");
+                                output.push_str(&key);
+                                output.push_str("\r\n");
+                            }
+                        }
+                        output.push_str("+END");
+                        output
+                    }
+                    Err(error) => format!("-ERR {error}"),
+                }
+            }
             Command::Ping(None) => "+PONG".to_string(),
             Command::Ping(Some(message)) => message,
             Command::DbSize => {

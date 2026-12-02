@@ -109,6 +109,17 @@ impl Db {
         Ok(state.values.len())
     }
 
+    /// Returns the stored keys in a stable order for display.
+    pub fn keys(&self) -> Result<Vec<String>, DbError> {
+        let mut keys = {
+            let state = self.inner.lock().unwrap();
+            ensure_available(&state)?;
+            state.values.keys().cloned().collect::<Vec<_>>()
+        };
+        keys.sort_unstable();
+        Ok(keys)
+    }
+
     pub fn is_empty(&self) -> Result<bool, DbError> {
         Ok(self.len()? == 0)
     }

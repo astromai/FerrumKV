@@ -4,7 +4,9 @@ use std::fmt;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Ping(Option<String>),
+    Help,
     DbSize,
+    Keys,
     Quit,
     /// Almacena una clave asociada a un valor
     /// Todo el texto después de la key se toma como el valor, aceptando en este los espacios en blanco
@@ -64,6 +66,16 @@ impl Command {
         };
         let upper_id = id.to_ascii_uppercase();
         match upper_id.as_str() {
+            "HELP" => match args {
+                Some(extra) if extra.split_whitespace().count() > 0 => {
+                    Err(ParseError::WrongNumberOfArguments {
+                        command: upper_id.clone(),
+                        expected: 0,
+                        got: extra.split_whitespace().count(),
+                    })
+                }
+                _ => Ok(Command::Help),
+            },
             "PING" => match args {
                 None => Ok(Command::Ping(None)),
                 Some(msg) => {
@@ -83,6 +95,16 @@ impl Command {
                     })
                 }
                 _ => Ok(Command::DbSize),
+            },
+            "KEYS" => match args {
+                Some(extra) if extra.split_whitespace().count() > 0 => {
+                    Err(ParseError::WrongNumberOfArguments {
+                        command: upper_id.clone(),
+                        expected: 0,
+                        got: extra.split_whitespace().count(),
+                    })
+                }
+                _ => Ok(Command::Keys),
             },
             "QUIT" => match args {
                 Some(extra) if extra.split_whitespace().count() > 0 => {

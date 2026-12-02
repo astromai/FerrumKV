@@ -40,15 +40,25 @@ Conectarse desde otra terminal:
 nc 127.0.0.1 6379
 ```
 
+Cliente interactivo multiplataforma (Windows, macOS y Linux):
+
+```powershell
+cargo run --bin ferrum-client -- 127.0.0.1 7000
+```
+
+El cliente permite editar la línea con las teclas habituales del terminal. `CLEAR` o `CLS` limpia la pantalla localmente; `HELP` consulta la ayuda del servidor.
+
 ## Comandos
 
-El protocolo es texto plano, con un comando por línea y terminadores LF o CRLF. Si el cliente cierra su lado de escritura, también se procesa la última línea aunque no tenga terminador. Las respuestas usan prefijos simples inspirados en Redis; FerrumKV no implementa RESP ni es compatible con el protocolo completo de Redis.
+El protocolo es texto plano, con un comando por línea y terminadores LF o CRLF. Si el cliente cierra su lado de escritura, también se procesa la última línea aunque no tenga terminador. `HELP` y `KEYS` devuelven listas en varias líneas que terminan con `+END`. Las respuestas usan prefijos simples inspirados en Redis; FerrumKV no implementa RESP ni es compatible con el protocolo completo de Redis.
 
 | Comando | Descripción | Respuesta habitual |
 |---|---|---|
+| `HELP` | Muestra los comandos disponibles | Lista de comandos |
 | `PING` | Comprueba la conexión | `+PONG` |
 | `PING mensaje` | Devuelve el mensaje | `mensaje` |
 | `DBSIZE` | Cuenta las claves | `:N` |
+| `KEYS` | Lista las claves en orden alfabético | Lista en varias líneas, termina con `+END` |
 | `SET clave valor` | Crea o reemplaza una clave | `+OK` |
 | `GET clave` | Lee una clave | `+valor` o `$-1` si no existe |
 | `DEL clave` | Elimina una clave | `:1` si existía; `:0` si no |
